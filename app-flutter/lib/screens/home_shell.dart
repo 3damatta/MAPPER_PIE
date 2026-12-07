@@ -45,6 +45,8 @@ class _HomeShellState extends State<HomeShell> {
           SystemScreen(state: st),
         ];
 
+        final isWide = MediaQuery.of(context).size.width >= 640;
+
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: 44,
@@ -62,24 +64,40 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ],
           ),
-          body: Row(
-            children: [
-              NavigationRail(
-                selectedIndex: _index,
-                onDestinationSelected: (i) => setState(() => _index = i),
-                labelType: NavigationRailLabelType.all,
-                destinations: const [
-                  NavigationRailDestination(icon: Icon(Icons.wifi), label: Text('Conectar')),
-                  NavigationRailDestination(icon: Icon(Icons.polyline), label: Text('Editor')),
-                  NavigationRailDestination(icon: Icon(Icons.video_library), label: Text('Vídeos')),
-                  NavigationRailDestination(icon: Icon(Icons.folder), label: Text('Projetos')),
-                  NavigationRailDestination(icon: Icon(Icons.settings), label: Text('Sistema')),
-                ],
-              ),
-              const VerticalDivider(width: 1),
-              Expanded(child: pages[_index]),
-            ],
-          ),
+          body: isWide
+              ? Row(
+                  children: [
+                    NavigationRail(
+                      selectedIndex: _index,
+                      onDestinationSelected: (i) => setState(() => _index = i),
+                      labelType: NavigationRailLabelType.all,
+                      destinations: const [
+                        NavigationRailDestination(icon: Icon(Icons.wifi), label: Text('Conectar')),
+                        NavigationRailDestination(icon: Icon(Icons.polyline), label: Text('Editor')),
+                        NavigationRailDestination(icon: Icon(Icons.video_library), label: Text('Vídeos')),
+                        NavigationRailDestination(icon: Icon(Icons.folder), label: Text('Projetos')),
+                        NavigationRailDestination(icon: Icon(Icons.settings), label: Text('Sistema')),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: pages[_index]),
+                  ],
+                )
+              : pages[_index],
+          bottomNavigationBar: isWide
+              ? null
+              : NavigationBar(
+                  height: 60,
+                  selectedIndex: _index,
+                  onDestinationSelected: (i) => setState(() => _index = i),
+                  destinations: const [
+                    NavigationDestination(icon: Icon(Icons.wifi), label: 'Conectar'),
+                    NavigationDestination(icon: Icon(Icons.polyline), label: 'Editor'),
+                    NavigationDestination(icon: Icon(Icons.video_library), label: 'Vídeos'),
+                    NavigationDestination(icon: Icon(Icons.folder), label: 'Projetos'),
+                    NavigationDestination(icon: Icon(Icons.settings), label: 'Sistema'),
+                  ],
+                ),
         );
       },
     );

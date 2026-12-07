@@ -30,6 +30,7 @@ class PiMapperState extends ChangeNotifier {
   );
 
   String? selectedSurfaceId = 'quad_1';
+  int? selectedVertexIndex;
   bool snapEnabled = true;
   bool isPlaying = true;
   String? lastError;
@@ -88,7 +89,117 @@ class PiMapperState extends ChangeNotifier {
 
   void selectSurface(String? id) {
     selectedSurfaceId = id;
+    selectedVertexIndex = null;
     notifyListeners();
+  }
+
+  void selectVertex(int? index) {
+    selectedVertexIndex = index;
+    notifyListeners();
+  }
+
+  void cycleVertex(int delta) {
+    final s = selectedSurface;
+    if (s == null || s.vertices.isEmpty) return;
+    final cur = selectedVertexIndex ?? 0;
+    selectedVertexIndex = (cur + delta) % s.vertices.length;
+    if (selectedVertexIndex! < 0) selectedVertexIndex = selectedVertexIndex! + s.vertices.length;
+    notifyListeners();
+  }
+
+  void clearComposition() {
+    if (project.surfaces.isEmpty) return;
+    _pushUndo();
+    for (final s in project.surfaces) {
+      _ws?.sendCommand('surface_remove', {'id': s.id});
+    }
+    project = project.copyWith(surfaces: []);
+    selectedSurfaceId = null;
+    selectedVertexIndex = null;
+    notifyListeners();
+  }
+
+  void adjustSelectedGridSize({int deltaCols = 0, int deltaRows = 0}) {
+    final s = selectedSurface;
+    if (s == null || s.type != SurfaceType.gridWarp) return;
+    final newCols = (s.gridCols + deltaCols).clamp(1, 12);
+    final newRows = (s.gridRows + deltaRows).clamp(1, 12);
+    if (newCols == s.gridCols && newRows == s.gridRows) return;
+    _pushUndo();
+    final rebuilt = MappedSurface.createDefault(
+      id: s.id,
+      type: SurfaceType.gridWarp,
+      canvasWidth: project.canvasWidth.toDouble(),
+      canvasHeight: project.canvasHeight.toDouble(),
+      layer: s.layer,
+      gridCols: newCols,
+      gridRows: newRows,
+    ).copyWith(
+      name: s.name,
+      visible: s.visible,
+      opacity: s.opacity,
+      brightness: s.brightness,
+      sourceType: s.sourceType,
+      sourcePath: s.sourcePath,
+      loop: s.loop,
+      volume: s.volume,
+    );
+    project = project.copyWith(
+      surfaces: project.surfaces.map((e) => e.id == s.id ? rebuilt : e).toList(),
+    );
+    selectedVertexIndex = null;
+    _ws?.sendCommand('surface_remove', {'id': s.id});
+    _ws?.sendCommand('surface_add', {
+      'id': s.id,
+      'surfaceType': 'grid_warp',
+      'gridCols': newCols,
+      'gridRows': newRows,
+    });
+    notifyListeners();
+  }
+
+  void updateTexCoordLive(String surfaceId, int index, Vec2D uv) {
+    final u = uv.x.clamp(0.0, 1.0);
+    final v = uv.y.clamp(0.0, 1.0);
+    final updated = project.surfaces.map((s) {
+      if (s.id != surfaceId || index < 0 || index >= s.texCoords.length) return s;
+      final uvs = List<Vec2D>.from(s.texCoords);
+      uvs[index] = Vec2D(u, v);
+      return s.copyWith(texCoords: uvs);
+    }).toList();
+    project = project.copyWith(surfaces: updated);
+    _ws?.sendVertexDeltaThrottled(surfaceId: surfaceId, index: index, u: u, v: v);
+    notifyListeners();
+  }
+
+  void translateAllSurfaces(double dx, double dy) {
+    final w = project.canvasWidth.toDouble();
+    final h = project.canvasHeight.toDouble();
+    final updated = project.surfaces.map((s) {
+      final verts = s.vertices
+          .map((v) => Vec2D((v.x + dx).clamp(0.0, w), (v.y + dy).clamp(0.0, h)))
+          .toList();
+      for (int i = 0; i < verts.length; i++) {
+        _ws?.sendCommand('surface_vertices_delta', {
+          'id': s.id,
+          'index': i,
+          'x': verts[i].x,
+          'y': verts[i].y,
+        });
+      }
+      return s.copyWith(vertices: verts);
+    }).toList();
+    project = project.copyWith(surfaces: updated);
+    notifyListeners();
+  }
+
+  void selectNextSourceForSelected() {
+    final s = selectedSurface;
+    if (s == null || remoteVideos.isEmpty) return;
+    final names = remoteVideos.map((v) => v.name).toList();
+    final idx = names.indexOf(s.sourcePath);
+    final nextName = names[(idx + 1) % names.length];
+    updateSelectedSurfaceProps(sourceType: SourceType.video, sourcePath: nextName);
   }
 
   /// Aplica URI de QR Code (`pimapper://connect?...`) e conecta.
@@ -266,6 +377,118 @@ class PiMapperState extends ChangeNotifier {
     selectedSurfaceId = next.isNotEmpty ? next.first.id : null;
     _ws?.sendCommand('surface_remove', {'id': s.id});
     notifyListeners();
+  }
+
+  void duplicateSelectedSurface() {
+    final s = selectedSurface;
+    if (s == null) return;
+    _pushUndo();
+    final newId = '${surfaceTypeToWire(s.type)}_${DateTime.now().millisecondsSinceEpoch % 10000}';
+    final offsetVerts = s.vertices
+        .map((v) => Vec2D(
+              (v.x + 30).clamp(0.0, project.canvasWidth.toDouble()),
+              (v.y + 30).clamp(0.0, project.canvasHeight.toDouble()),
+            ))
+        .toList();
+    final copy = MappedSurface(
+      id: newId,
+      name: '${s.name} (cópia)',
+      type: s.type,
+      layer: project.surfaces.length,
+      visible: s.visible,
+      opacity: s.opacity,
+      brightness: s.brightness,
+      perspectiveWarp: s.perspectiveWarp,
+      gridCols: s.gridCols,
+      gridRows: s.gridRows,
+      sourceType: s.sourceType,
+      sourcePath: s.sourcePath,
+      loop: s.loop,
+      volume: s.volume,
+      vertices: offsetVerts,
+      texCoords: List<Vec2D>.from(s.texCoords),
+    );
+    project = project.copyWith(surfaces: [...project.surfaces, copy]);
+    selectedSurfaceId = newId;
+    _ws?.sendCommand('surface_add', {
+      'id': newId,
+      'surfaceType': surfaceTypeToWire(copy.type),
+      'gridCols': copy.gridCols,
+      'gridRows': copy.gridRows,
+    });
+    _replaceSurfaceVertices(newId, offsetVerts);
+  }
+
+  void reorderLayer(String surfaceId, int delta) {
+    final idx = project.surfaces.indexWhere((s) => s.id == surfaceId);
+    if (idx < 0) return;
+    final target = (idx + delta).clamp(0, project.surfaces.length - 1);
+    if (target == idx) return;
+    _pushUndo();
+    final list = List<MappedSurface>.from(project.surfaces);
+    final item = list.removeAt(idx);
+    list.insert(target, item);
+    final reindexed = <MappedSurface>[];
+    for (int i = 0; i < list.length; i++) {
+      final updated = list[i].copyWith(layer: i);
+      reindexed.add(updated);
+      _ws?.sendCommand('surface_update', {'id': updated.id, 'layer': i});
+    }
+    project = project.copyWith(surfaces: reindexed);
+    notifyListeners();
+  }
+
+  void toggleSurfaceVisibility(String surfaceId) {
+    final s = project.surfaces.where((e) => e.id == surfaceId).firstOrNull;
+    if (s == null) return;
+    _pushUndo();
+    final nextVis = !s.visible;
+    final updated = project.surfaces
+        .map((e) => e.id == surfaceId ? e.copyWith(visible: nextVis) : e)
+        .toList();
+    project = project.copyWith(surfaces: updated);
+    _ws?.sendCommand('surface_update', {'id': surfaceId, 'visible': nextVis});
+    notifyListeners();
+  }
+
+  void fitSelectedToFullscreen() {
+    final s = selectedSurface;
+    if (s == null) return;
+    _pushUndo();
+    final w = project.canvasWidth.toDouble();
+    final h = project.canvasHeight.toDouble();
+    if (s.type == SurfaceType.quad || s.type == SurfaceType.circle) {
+      _replaceSurfaceVertices(s.id, [Vec2D(0, 0), Vec2D(w, 0), Vec2D(w, h), Vec2D(0, h)]);
+    } else {
+      final fresh = MappedSurface.createDefault(
+        id: s.id,
+        type: s.type,
+        canvasWidth: w * 2,
+        canvasHeight: h * 2,
+        gridCols: s.gridCols,
+        gridRows: s.gridRows,
+      );
+      final clamped = fresh.vertices
+          .map((v) => Vec2D((v.x - w * 0.5).clamp(0.0, w), (v.y - h * 0.5).clamp(0.0, h)))
+          .toList();
+      _replaceSurfaceVertices(s.id, clamped);
+    }
+  }
+
+  void centerSelectedSurface() {
+    final s = selectedSurface;
+    if (s == null || s.vertices.isEmpty) return;
+    _pushUndo();
+    double cx = 0, cy = 0;
+    for (final v in s.vertices) {
+      cx += v.x;
+      cy += v.y;
+    }
+    cx /= s.vertices.length;
+    cy /= s.vertices.length;
+    final dx = project.canvasWidth * 0.5 - cx;
+    final dy = project.canvasHeight * 0.5 - cy;
+    translateSelectedSurface(dx, dy);
   }
 
   void beginVertexDrag() => _pushUndo();
