@@ -86,3 +86,18 @@ Este documento registra as decisões técnicas tomadas em cada fase do projeto, 
 - Criado serializador/parser JSON próprio (zero dependências externas) com escrita atômica (`.tmp` → `rename`) + importador compatível com `surfaces.xml` legado do `ofxPiMapper`.
 - `scripts/otimizar-os.sh` desabilita `bluetooth`, `triggerhappy`, `dphys-swapfile` e monta `/tmp` e `/var/log` em `tmpfs` (com opção `--enable-overlayfs` para produção).
 
+---
+
+## Fase 2 — Rede Local (Hotspot) e Servidor Integrado no Raspberry Pi
+
+### 1. Hotspot Wi-Fi via NetworkManager (`nmcli`)
+- **Escolha:** `NetworkManager` (`nmcli`) com `ipv4.method shared`, IP fixo `192.168.4.1/24` e DHCP nativo, preferência **5 GHz** (canal 36) com **fallback automático para 2,4 GHz** (canal 6).
+- **Motivos:** No Raspberry Pi OS Bookworm, o `NetworkManager` já vem instalado e ativo por padrão; usar `nmcli` evita conflitos com `hostapd` + `dnsmasq` avulsos e permite alternar facilmente entre modo hotspot e modo cliente (`setup-hotspot.sh --client <SSID> <SENHA>`).
+- **Ordem de boot:** `pimapper-hotspot.service` declara `Before=pimapper.service` com retry automático (`Restart=on-failure`, `RestartSec=5`), garantindo que a interface `192.168.4.1` esteja ativa antes do servidor fazer bind.
+
+### 2. Servidor HTTP REST + WebSocket no mesmo processo do Player (zero OpenSSL)
+- **Escolha:** Servidor POSIX sockets em C++17 puro rodando em thread dedicada dentro de `pimapper`, com implementações próprias mínimas de SHA-256 (checksum de upload) e SHA-1/Base64 (handshake RFC 6455 do WebSocket).
+- **Motivos:** Evita puxar `libssl`/`libcrypto`, `boost::beast`, Node.js ou Python (economia de ~30–80 MB de RAM e vários MB de binário), mantendo comunicação direta via `std::mutex` com a cena renderizada (< 1 ms de latência interna).
+- **Segurança:** Bind restrito a `192.168.4.1`, CORS fechado, token de 32 caracteres + senha WPA de 16 caracteres gerados aleatoriamente no primeiro boot, validação `isSafeFilename()` contra path traversal e gravação atômica `.part` → `rename`.
+
+

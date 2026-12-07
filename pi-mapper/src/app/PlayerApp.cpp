@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <random>
 
 namespace pimapper {
 
@@ -9,6 +11,29 @@ double PlayerApp::monotonicSeconds() noexcept {
     using clock = std::chrono::steady_clock;
     const auto now = clock::now().time_since_epoch();
     return std::chrono::duration<double>(now).count();
+}
+
+std::string PlayerApp::loadOrGenerateToken(const std::string& path) {
+    {
+        std::ifstream in(path);
+        std::string tok;
+        if (in && std::getline(in, tok) && tok.size() >= 16) {
+            while (!tok.empty() && (tok.back() == '\r' || tok.back() == '\n' || tok.back() == ' ')) {
+                tok.pop_back();
+            }
+            return tok;
+        }
+    }
+    static constexpr char kChars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    std::random_device rd;
+    std::string tok;
+    tok.reserve(32);
+    for (int i = 0; i < 32; ++i) {
+        tok += kChars[rd() % (sizeof(kChars) - 1)];
+    }
+    std::ofstream out(path, std::ios::trunc);
+    if (out) out << tok << "\n";
+    return tok;
 }
 
 bool PlayerApp::init(const PlayerConfig& config) {
@@ -31,7 +56,6 @@ bool PlayerApp::init(const PlayerConfig& config) {
         std::fprintf(stderr, "[APP] Projeto carregado: %s (%zu superficies)\n",
                      config_.projectPath.c_str(), project_.surfaces.size());
     } else {
-        // Projeto padrão com 1 superfície Quad preenchendo a tela para feedback imediato
         project_.name = "default";
         project_.canvasWidth = drm_.width();
         project_.canvasHeight = drm_.height();
@@ -48,6 +72,56 @@ bool PlayerApp::init(const PlayerConfig& config) {
     }
 
     media_.syncWithProject(project_);
+
+    if (config_.enableServer) {
+        auth_.setPairingToken(loadOrGenerateToken(config_.tokenFile));
+
+        ProtocolHandler::Callbacks cb;
+        cb.onProjectMutated = [this]() {
+            mediaSyncNeeded_.store(true, std::memory_order_release);
+        };
+        cb.onPlayback = [this](PlaybackAction act) {
+            pendingPlaybackAction_.store(static_cast<int>(act), std::memory_order_release);
+        };
+        cb.onProjectSave = [this](const std::string& name) {
+            const std::string target = config_.projectsDir + "/" + name + ".json";
+            return project_.saveToFile(target);
+        };
+        cb.onProjectLoad = [this](const std::string& name) {
+            const std::string target = config_.projectsDir + "/" + name + ".json";
+            Project loaded;
+            if (!Project::loadFromFile(target, loaded)) return false;
+            project_ = std::move(loaded);
+            mediaSyncNeeded_.store(true, std::memory_order_release);
+            return true;
+        };
+
+        protocol_ = std::make_unique<ProtocolHandler>(project_, projectMutex_, std::move(cb));
+
+        ServerConfig scfg;
+        scfg.bindIp = config_.bindIp;
+        scfg.port = config_.httpPort;
+        scfg.mediaDir = config_.mediaDir;
+        scfg.projectsDir = config_.projectsDir;
+
+        server_ = std::make_unique<HttpWsServer>(scfg, auth_, *protocol_, [this]() {
+            SystemTelemetry t;
+            t.fpsCurrent = stats_.fpsCurrent;
+            std::lock_guard<std::mutex> lk(projectMutex_);
+            for (const auto& s : project_.surfaces) {
+                if (!s.sourcePath.empty()) {
+                    t.activeVideo = s.sourcePath;
+                    break;
+                }
+            }
+            return t;
+        });
+        if (!server_->start()) {
+            std::fprintf(stderr, "[APP] Aviso: falha ao subir servidor HTTP/WS em %s:%d\n",
+                         scfg.bindIp.c_str(), scfg.port);
+        }
+    }
+
     return true;
 }
 
@@ -59,7 +133,6 @@ int PlayerApp::run() {
     double windowStart = startTime;
     uint64_t windowFrames = 0;
 
-    // Limiar para considerar queda de frame (1,5x o período do monitor)
     const double expectedFrameSec = 1.0 / static_cast<double>(drm_.refreshHz() > 0 ? drm_.refreshHz() : 60);
     const double dropThresholdSec = expectedFrameSec * 1.6;
 
@@ -72,22 +145,37 @@ int PlayerApp::run() {
             ++stats_.droppedFrames;
         }
 
-        // 1. Atualiza decodificadores HW (somente quando há frame devido pelo FPS do vídeo)
+        // Aplica comandos assíncronos vindos do WebSocket na thread de render (dona do contexto EGL)
+        const int pbAct = pendingPlaybackAction_.exchange(-1, std::memory_order_acq_rel);
+        if (pbAct >= 0) {
+            const auto act = static_cast<PlaybackAction>(pbAct);
+            if (act == PlaybackAction::Play) media_.playAll();
+            else if (act == PlaybackAction::Pause) media_.pauseAll();
+            else if (act == PlaybackAction::Stop) media_.stopAll();
+        }
+
+        if (mediaSyncNeeded_.exchange(false, std::memory_order_acq_rel)) {
+            std::lock_guard<std::mutex> lk(projectMutex_);
+            media_.syncWithProject(project_);
+            renderer_.pruneUnusedMeshes(project_);
+        }
+
         media_.updateAll(now);
 
-        // 2. Renderiza no framebuffer GLES 2.0
-        renderer_.beginFrame(project_.canvasWidth, project_.canvasHeight);
+        {
+            std::lock_guard<std::mutex> lk(projectMutex_);
+            renderer_.beginFrame(project_.canvasWidth, project_.canvasHeight);
 
-        if (project_.testPattern != TestPatternMode::Off) {
-            renderer_.drawFullscreenTestPattern(project_.testPattern);
-        } else {
-            for (auto& surface : project_.surfaces) {
-                const BoundTexture tex = media_.textureForSurface(surface);
-                renderer_.drawSurface(surface, tex);
+            if (project_.testPattern != TestPatternMode::Off) {
+                renderer_.drawFullscreenTestPattern(project_.testPattern);
+            } else {
+                for (auto& surface : project_.surfaces) {
+                    const BoundTexture tex = media_.textureForSurface(surface);
+                    renderer_.drawSurface(surface, tex);
+                }
             }
         }
 
-        // 3. Page flip sincronizado com VSync via DRM/KMS
         if (!drm_.swapBuffers()) {
             std::fprintf(stderr, "[APP] Falha em swapBuffers, encerrando\n");
             return 1;
@@ -124,6 +212,10 @@ int PlayerApp::run() {
 }
 
 void PlayerApp::shutdown() {
+    if (server_) {
+        server_->stop();
+        server_.reset();
+    }
     media_.clear();
     renderer_.shutdown();
     drm_.shutdown();

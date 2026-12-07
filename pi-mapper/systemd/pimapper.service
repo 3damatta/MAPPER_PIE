@@ -1,13 +1,13 @@
 [Unit]
-Description=PiMapper Headless Projection Mapping Player (GLES 2.0 + DRM/KMS + V4L2 HW)
-After=systemd-udev-settle.service local-fs.target
-Wants=local-fs.target
+Description=PiMapper Headless Projection Mapping Player + Servidor REST/WS
+After=pimapper-hotspot.service systemd-udev-settle.service local-fs.target
+Wants=pimapper-hotspot.service local-fs.target
 
 [Service]
 Type=simple
 User=pi
 SupplementaryGroups=video render audio
-ExecStart=/usr/local/bin/pimapper --project /var/lib/pimapper/projects/default.json --media-dir /var/lib/pimapper/media
+ExecStart=/usr/local/bin/pimapper --project /var/lib/pimapper/projects/default.json --media-dir /var/lib/pimapper/media --projects-dir /var/lib/pimapper/projects --bind-ip 192.168.4.1 --port 8080 --token-file /etc/pimapper/token
 Restart=on-failure
 RestartSec=2
 Nice=-5
@@ -15,8 +15,6 @@ IOSchedulingClass=best-effort
 IOSchedulingPriority=2
 StandardOutput=journal
 StandardError=journal
-
-# Limite defensivo de memoria para evitar OOM no Pi 3 B+ (1 GB RAM)
 MemoryMax=300M
 
 [Install]

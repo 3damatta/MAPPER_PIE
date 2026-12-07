@@ -1,0 +1,19 @@
+[Unit]
+Description=PiMapper Wi-Fi Hotspot (NetworkManager 5GHz/2.4GHz + mDNS)
+After=NetworkManager.service NetworkManager-wait-online.service
+Wants=NetworkManager.service
+Before=pimapper.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/pimapper/setup-hotspot.sh
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

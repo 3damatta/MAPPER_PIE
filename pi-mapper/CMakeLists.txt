@@ -5,22 +5,23 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(PIMAPPER_BUILD_PLAYER "Compilar executavel headless DRM/KMS + GLES2 + V4L2" ON)
-option(PIMAPPER_BUILD_TESTS "Compilar testes unitarios do nucleo" ON)
+option(PIMAPPER_BUILD_PLAYER "Compilar executavel headless DRM/KMS + GLES2 + V4L2 + HTTP/WS" ON)
+option(PIMAPPER_BUILD_TESTS "Compilar testes unitarios do nucleo e protocolo" ON)
 option(PIMAPPER_RPI3_OPTIMIZE "Aplicar flags de otimizacao Cortex-A53/NEON/LTO/strip" ON)
 
-# Em ambientes sem Linux (ex.: host Windows), compila apenas nucleo + testes
 if(NOT UNIX OR APPLE)
     set(PIMAPPER_BUILD_PLAYER OFF)
 endif()
 
 # ==============================================================================
-# Biblioteca de nucleo (independente de GPU/OS — testavel em host e no Pi)
+# Biblioteca de nucleo + protocolo (independente de GPU/OS — testavel em host e Pi)
 # ==============================================================================
 add_library(pimapper_core STATIC
     src/core/Homography.cpp
     src/core/Surface.cpp
     src/core/Project.cpp
+    src/net/Sha256.cpp
+    src/net/Protocol.cpp
 )
 target_include_directories(pimapper_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
@@ -31,7 +32,7 @@ else()
 endif()
 
 # ==============================================================================
-# Executavel Headless Player (Raspberry Pi 3 B+ — Linux armhf)
+# Executavel Headless Player + Servidor REST/WS (Raspberry Pi 3 B+ — Linux armhf)
 # ==============================================================================
 if(PIMAPPER_BUILD_PLAYER)
     find_package(PkgConfig REQUIRED)
@@ -46,6 +47,7 @@ if(PIMAPPER_BUILD_PLAYER)
         src/render/GlRenderer.cpp
         src/video/VideoDecoder.cpp
         src/video/MediaCache.cpp
+        src/net/HttpWsServer.cpp
         src/app/PlayerApp.cpp
         src/app/main.cpp
     )
@@ -68,7 +70,6 @@ if(PIMAPPER_BUILD_PLAYER)
         ${FFMPEG_INCLUDE_DIRS}
     )
 
-    # Flags de otimizacao enxuta para Raspberry Pi 3 B+ (Cortex-A53 32-bit armhf)
     if(PIMAPPER_RPI3_OPTIMIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         set(PIMAPPER_OPT_FLAGS
             -O3
@@ -78,7 +79,6 @@ if(PIMAPPER_BUILD_PLAYER)
             -fvisibility=hidden
             -DNDEBUG
         )
-        # Flags de arquitetura ARMv8-A 32-bit apenas quando o alvo for ARM 32-bit
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv7)")
             list(APPEND PIMAPPER_OPT_FLAGS
                 -mcpu=cortex-a53
@@ -91,7 +91,6 @@ if(PIMAPPER_BUILD_PLAYER)
         target_compile_options(pimapper PRIVATE ${PIMAPPER_OPT_FLAGS})
         target_link_options(pimapper PRIVATE -Wl,--gc-sections -Wl,--as-needed)
 
-        # Link-Time Optimization (LTO)
         include(CheckIPOSupported)
         check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
         if(ipo_supported)
@@ -99,7 +98,6 @@ if(PIMAPPER_BUILD_PLAYER)
             set_property(TARGET pimapper PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
         endif()
 
-        # Strip automatico no build Release
         if(CMAKE_BUILD_TYPE STREQUAL "Release")
             add_custom_command(TARGET pimapper POST_BUILD
                 COMMAND ${CMAKE_STRIP} --strip-all $<TARGET_FILE:pimapper>
@@ -119,4 +117,8 @@ if(PIMAPPER_BUILD_TESTS)
     add_executable(test_core tests/test_core.cpp)
     target_link_libraries(test_core PRIVATE pimapper_core)
     add_test(NAME pimapper_core_tests COMMAND test_core)
+
+    add_executable(test_protocol tests/test_protocol.cpp)
+    target_link_libraries(test_protocol PRIVATE pimapper_core)
+    add_test(NAME pimapper_protocol_tests COMMAND test_protocol)
 endif()
