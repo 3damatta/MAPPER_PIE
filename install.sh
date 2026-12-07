@@ -18,7 +18,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 INSTALL_DIR="${PIMAPPER_INSTALL_DIR:-/opt/pimapper}"
-REPO_URL="${PIMAPPER_REPO_URL:-}"
+REPO_URL="${PIMAPPER_REPO_URL:-https://github.com/3damatta/MAPPER_PIE.git}"
 BRANCH="${PIMAPPER_BRANCH:-main}"
 PI_USER="${SUDO_USER:-pi}"
 if ! id "${PI_USER}" >/dev/null 2>&1; then
