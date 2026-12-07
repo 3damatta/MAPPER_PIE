@@ -37,7 +37,7 @@ Este documento registra o reconhecimento completo do repositório original `ofxP
 | `src/` (raiz) | 3 | 335 linhas | `ofxPiMapper.{h,cpp}`, `Mode.h` | Substituir por ponto de entrada headless |
 | `example_*` (7 pastas) | 112 | ~8.430 KB | Exemplos com vídeos/imagens de teste | **Remover do build** |
 | `patches/` | 6 | ~130 KB | Patches antigos para MSYS2/Windows | **Remover** |
-| **TOTAL `src/`** | **164** | **10.467 linhas** | — | Meta Fase 1: **< 2.500 linhas** no player |
+| **TOTAL `src/`** | **164** | **10.467 linhas** | — | **Fase 1 concluída: 18 arquivos (-89,0%), 2.457 linhas (-76,5%)** |
 
 ### 1.3 Tipos de Fonte (`Sources/`)
 1. **Vídeo (`SOURCE_TYPE_VIDEO`):** `VideoSource` — usava `ofxOMXPlayer` no Pi (via `OMXPlayerCache`, que nunca liberava memória ao dar `unload`) e `ofVideoPlayer` em desktop.

@@ -63,3 +63,26 @@ Este documento registra as decisões técnicas tomadas em cada fase do projeto, 
   - **1 vídeo 720p30 mapeado em 2 a 8 superfícies** (mesma textura compartilhada por referência): totalmente viável, fluido a 30 fps estáveis, CPU < 30–40%.
   - **1 vídeo 1080p30 em 1 a 4 superfícies**: viável com bitrate ≤ 8–10 Mbps (H.264 Main/High, sem B-frames excessivos) e zero-copy DMA-BUF.
   - **Múltiplos vídeos 1080p simultâneos (2+ streams independentes):** **inviável no VideoCore IV** (excede a capacidade do bloco H.264 ~1080p30/40 agregado e banda de memória). Alternativa: usar vídeos 720p30 (ou 540p30) para streams simultâneos (máx. 2 streams 720p30 simultâneos) ou compartilhar o mesmo vídeo recortando regiões UV (`crop`/texCoords) por superfície — recurso que será suportado nativamente no editor Flutter!
+
+---
+
+## Fase 1 — Otimização e Modo Headless
+
+### 1. Eliminação de alocações por frame e VBO estático
+- No `ofxPiMapper` original, `QuadSurface::draw()` copiava `ofMesh` a cada frame e utilizava `glMultMatrixf()` legado.
+- Na nossa implementação (`src/core/Surface.cpp` + `src/render/GlRenderer.cpp`), cada superfície mantém um contador monotônico `geometryVersion()`. O VBO/IBO (`GL_STATIC_DRAW`) e a matriz de homografia 4×4 só são recalculados e enviados à GPU quando ocorre uma edição real de vértices ou UVs.
+
+### 2. Flags de compilação para Raspberry Pi 3 B+ (`CMakeLists.txt`)
+- `-O3 -mcpu=cortex-a53 -mfpu=neon-fp-armv8 -mfloat-abi=hard`: gera instruções otimizadas para o Cortex-A53 com vetorização NEON e ABI hard-float (armhf).
+- `-flto` (`INTERPROCEDURAL_OPTIMIZATION`): permite inlining entre unidades de tradução (`pimapper_core` + `pimapper`) e eliminação adicional de código morto.
+- `-ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--as-needed`: descarta funções/dados não referenciados e evita links desnecessários.
+- `-fno-rtti -fvisibility=hidden -DNDEBUG` + `strip --strip-all`: reduz drasticamente a tabela de símbolos e metadados RTTI (binário esperado < 350–600 KB stripped vs ~12–18 MB do oF original).
+
+### 3. Memória no Pi 3 B+ (`config.txt` + `MediaCache`)
+- Com `dtoverlay=vc4-kms-v3d,cma-128`, a alocação de buffers gráficos e DMA-BUF vem do CMA do kernel Linux; por isso reduzimos `gpu_mem=64` (liberando ~192 MB de RAM frente ao setup legado de `gpu_mem=256`).
+- `MediaCache` substitui o antigo `OMXPlayerCache` (que vazava decodificadores): compartilha 1 único `VideoDecoder` HW entre várias superfícies que apontam para o mesmo arquivo e destrói imediatamente decodificadores não usados via RAII.
+
+### 4. Persistência leve e proteção do cartão SD
+- Criado serializador/parser JSON próprio (zero dependências externas) com escrita atômica (`.tmp` → `rename`) + importador compatível com `surfaces.xml` legado do `ofxPiMapper`.
+- `scripts/otimizar-os.sh` desabilita `bluetooth`, `triggerhappy`, `dphys-swapfile` e monta `/tmp` e `/var/log` em `tmpfs` (com opção `--enable-overlayfs` para produção).
+

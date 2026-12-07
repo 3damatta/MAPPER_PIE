@@ -1,0 +1,22 @@
+# ==============================================================================
+# Trecho recomendado para /boot/firmware/config.txt (Raspberry Pi OS Bookworm 32-bit)
+# Hardware alvo: Raspberry Pi 3 Model B+ (BCM2837B0, 1 GB RAM, VideoCore IV)
+# ==============================================================================
+
+# Driver DRM/KMS com 128 MB de CMA (Contiguous Memory Allocator) para buffers
+# DMA-BUF do decodificador H.264 V4L2 M2M (/dev/video10) + framebuffers HDMI.
+# Se projetar apenas 720p30 em 1 stream, cma-96 tambem funciona; cma-128 da folga para 1080p30.
+dtoverlay=vc4-kms-v3d,cma-128
+
+# Com KMS completo, a GPU Mesa usa CMA e NAO gpu_mem legado.
+# 64 MB de gpu_mem e suficiente para o firmware do VideoCore IV / VPU H.264,
+# liberando ~192 MB extras de RAM para o Linux em comparacao ao setup antigo (gpu_mem=256).
+gpu_mem=64
+
+# Desabilita Bluetooth (nao usado neste projeto)
+dtoverlay=disable-bt
+
+# Boot rapido e saida HDMI sem bordas pretas artificiais
+disable_splash=1
+boot_delay=0
+disable_overscan=1
