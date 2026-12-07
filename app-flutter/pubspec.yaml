@@ -1,0 +1,27 @@
+name: pimapper_app
+description: Aplicativo Flutter para mapeamento de projeção e controle local do PiMapper (Raspberry Pi 3 B+).
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  http: ^1.6.0
+  web_socket_channel: ^3.0.3
+  crypto: ^3.0.7
+  multicast_dns: ^0.3.3
+  path_provider: ^2.1.5
+  permission_handler: ^12.0.1
+  video_player: ^2.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

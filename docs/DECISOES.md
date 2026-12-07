@@ -100,4 +100,21 @@ Este documento registra as decisões técnicas tomadas em cada fase do projeto, 
 - **Motivos:** Evita puxar `libssl`/`libcrypto`, `boost::beast`, Node.js ou Python (economia de ~30–80 MB de RAM e vários MB de binário), mantendo comunicação direta via `std::mutex` com a cena renderizada (< 1 ms de latência interna).
 - **Segurança:** Bind restrito a `192.168.4.1`, CORS fechado, token de 32 caracteres + senha WPA de 16 caracteres gerados aleatoriamente no primeiro boot, validação `isSafeFilename()` contra path traversal e gravação atômica `.part` → `rename`.
 
+---
+
+## Fase 3 — Aplicativo Flutter (`/app-flutter`)
+
+### 1. Conexão Wi-Fi ao Hotspot sem Internet (Android API 29+)
+- **Escolha:** `MethodChannel('br.pimapper/wifi_hotspot')` nativo em Kotlin (`MainActivity.kt`) utilizando `WifiNetworkSpecifier` + `ConnectivityManager.bindProcessToNetwork(network)`, evitando plugins de terceiros frequentemente quebrados em Android 13/14+.
+- **Permissões declaradas:** `NEARBY_WIFI_DEVICES` (`neverForLocation`) para Android 13+, `ACCESS_FINE_LOCATION` (`maxSdkVersion=32`) para Android 8–12, `usesCleartextTraffic="true"` para comunicação local `192.168.4.1`, e no iOS `NSLocalNetworkUsageDescription` + `NSBonjourServices` (`_pimapper._tcp`).
+
+### 2. Upload Resumível + Transcodificação para VideoCore IV
+- `PiApiClient.uploadVideoResumable()` envia chunks de 1 MB com `Content-Range: bytes start-end/total`, calcula SHA-256 com `crypto` no cliente antes da finalização, mede velocidade em MB/s e permite cancelar e retomar exatamente do último offset confirmado.
+- `TranscodeProfile` define os perfis otimizados para decodificação por hardware H.264 do Pi 3 B+: `720p30` (4 Mbps, recomendado) e `1080p30` (8 Mbps, 1 stream), `yuv420p`, `+faststart`, áudio opcional.
+
+### 3. Editor em Tempo Real e Resiliência de Rede
+- `PiWsClient` aplica throttling de ~30 msgs/s (33 ms) nos deltas de vértices, heartbeat (`ping`) a cada 5 s com medição de RTT, reconexão automática exponencial (1–3 s, meta < 5 s) e fila de comandos com reconciliação via `get_state`.
+- Estado reativo com `ChangeNotifier` + pilha de Undo/Redo (50 passos), snap de 10 px, lupa de precisão durante arraste e zero dependências de codegen pesadas.
+
+
 
