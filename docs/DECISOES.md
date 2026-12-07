@@ -1,0 +1,65 @@
+# Decisões Arquiteturais — PiMapper Monorepo
+
+Este documento registra as decisões técnicas tomadas em cada fase do projeto, com justificativa baseada em limitações reais de hardware do **Raspberry Pi 3 Model B+** (BCM2837B0, Cortex-A53 quad-core 1,4 GHz, 1 GB LPDDR2 RAM, VideoCore IV GPU, Wi-Fi CYW43455 dual-band 2,4/5 GHz).
+
+---
+
+## Fase 0 — Reconhecimento e Definição de Stack
+
+### 1. Commit base do fork (`ofxPiMapper`)
+- **Origem:** `https://github.com/kr15h/ofxPiMapper`
+- **Commit:** `88fa982d986c25822565fcd25d428d501a67eb62` (2025-03-02, autor: Krisjanis Rijnieks)
+- **Licença:** MIT License (preservada integralmente em `pi-mapper/LICENSE.md`).
+- **Organização:** Integrado como diretório `/pi-mapper` dentro do monorepo (sem submódulo git interno) para manter commits atômicos e histórico único.
+
+### 2. Sistema Operacional do Raspberry Pi 3 B+
+- **Escolha:** **Raspberry Pi OS Lite (32-bit / `armhf`), Bookworm (Debian 12)**, sem ambiente desktop.
+- **Motivos:**
+  1. **RAM (1 GB):** Em 32-bit (`armhf`), ponteiros e estruturas consomem menos memória que em 64-bit (`aarch64`), reduzindo o footprint de RAM do sistema operacional (~45–60 MB em idle no Lite 32-bit vs ~80–110 MB em 64-bit) e melhorando a localidade de cache L1/L2 no Cortex-A53.
+  2. **Compatibilidade com BCM2837B0:** O próprio `README.md` do `ofxPiMapper` alerta que a imagem legada baseada em Stretch/Buster + DispmanX não funciona no Raspberry Pi 3 B+ com chip BCM2837B0. O Bookworm possui suporte estável e contínuo no kernel 6.1/6.6 LTS para o BCM2837B0 e o chip Wi-Fi CYW43455 (dual-band 2,4/5 GHz).
+  3. **Rede / Hotspot (Fase 2):** Bookworm adota `NetworkManager` (`nmcli`) por padrão, permitindo subir ponto de acesso Wi-Fi (WPA2, 5 GHz com fallback 2,4 GHz) e modo cliente sem conflitos com `dhcpcd`.
+  4. **Segurança e pacotes atuais:** FFmpeg 5.1+, Mesa 23+, GCC 12+, CMake 3.25+, `systemd` moderno.
+
+### 3. Stack Gráfica: DRM/KMS + GBM + EGL + OpenGL ES 2.0
+- **Escolha:** **DRM/KMS (`dtoverlay=vc4-kms-v3d`) + GBM + EGL + OpenGL ES 2.0**, rodando diretamente no framebuffer/TTY sem X11 e sem Wayland.
+- **Por que descartamos a stack legada (`/opt/vc`, DispmanX, `ofxOMXPlayer`)?**
+  - A Broadcom/Raspberry Pi Foundation removeu completamente as bibliotecas proprietárias `/opt/vc` (DispmanX, OpenMAX IL, MMAL) no Raspberry Pi OS Bookworm (e já estavam depreciadas no Bullseye).
+  - `ofxOMXPlayer` depende de OpenMAX IL e **não compila nem executa** no Bookworm.
+  - O driver open-source `vc4-kms-v3d` (Mesa VC4) oferece OpenGL ES 2.0 acelerado por hardware diretamente sobre DRM/KMS (`/dev/dri/card0` ou `/dev/dri/card1`) com VSync nativo via `drmModePageFlip`.
+
+### 4. Decodificação de Vídeo por Hardware (Zero-Copy)
+- **Escolha:** **V4L2 M2M (`/dev/video10`, módulo `bcm2835-codec`) via FFmpeg (`h264_v4l2m2m`) com exportação DMA-BUF → `EGLImageKHR` (`EGL_EXT_image_dma_buf_import`) → textura `GL_TEXTURE_EXTERNAL_OES`**.
+- **Motivos:**
+  - Mantém o frame decodificado (NV12/YUV420) diretamente na memória contígua (CMA) sem cópia CPU→GPU (`glTexSubImage2D` evitado).
+  - A conversão YUV→RGB é feita diretamente pela unidade de amostragem de textura da GPU VideoCore IV no fragment shader via `samplerExternalOES`.
+  - **Restrição importante de perfil de vídeo:** O bloco H.264 do VideoCore IV suporta até **H.264 High/Main Profile Level 4.1 (1080p30)**, mas não decodifica H.265/HEVC, VP9 ou AV1 em hardware. Por isso, na Fase 3 o app Flutter oferecerá transcodificação prévia no celular para **H.264 Main/High 720p30 (ou 1080p30), yuv420p, faststart**.
+  - **Fallback seguro:** Sem decodificação por software silenciosa; caso um vídeo não seja compatível com o decodificador HW, o player reporta erro explícito na API/WebSocket para o app oferecer transcodificação.
+
+### 5. Desacoplamento do monólito openFrameworks (Núcleo C++17 enxuto)
+- **Análise comparativa:**
+  | Critério | openFrameworks 0.12 (`linuxarmv7l`) | Núcleo C++17 enxuto extraído do `ofxPiMapper` |
+  | :--- | :--- | :--- |
+  | Dependências no Pi | ~150+ MB (GStreamer, Poco, Cairo, FreeImage, GLFW, Boost, etc.) | Mínimas: `libdrm`, `libgbm`, `libegl`, `libglesv2`, `libavcodec/format/util` |
+  | Tempo de build nativo no Pi 3 B+ | 45–90 min (exige swap) | ~15–30 s (sem swap) |
+  | Tamanho do binário (stripped) | ~12–18 MB | < 1 MB (redução > 90%) |
+  | RAM em execução (1 vídeo 720p30) | ~140–220 MB | ~45–90 MB |
+  | Controle de zero-copy DMA-BUF | Difícil (abstraído pelo GStreamer/`ofVideoPlayer`) | Total (acesso direto a `AVDRMFrameDescriptor` → `EGLImageKHR`) |
+  | Compatibilidade `surfaces.xml` | Nativa via `ofxXmlSettings` | Mantida (leitor leve XML + formato nativo JSON) |
+  | Testes unitários em host/CI | Complexo (requer janela GL) | Direto via CMake/CTest (lógica separada do backend GL) |
+
+- **Decisão:** Na Fase 1, evoluiremos `/pi-mapper` para um **fork enxuto em C++17 puro** preservando integralmente o modelo de domínio do `ofxPiMapper` (tipos de superfície: `Triangle`, `Quad` com homografia perspectiva real via `HomographyHelper`, `GridWarp NxM`, `Hexagon`, `Circle`; camadas/presets; compatibilidade de leitura com `surfaces.xml` original + persistência rápida em JSON), substituindo o monólito oF + `ofxGui` + `ofxOMXPlayer` por um backend dedicado e mínimo de **DRM/KMS + EGL + GLES 2.0 + V4L2 M2M DMA-BUF**.
+- **Nota sobre openFrameworks:** Mantemos documentado em `/docs/BASELINE.md` o mapeamento completo do `ofxPiMapper` original (oF 0.11/0.12) para referência de antes/depois.
+
+### 6. Gargalos identificados no código original do `ofxPiMapper` (para corrigir na Fase 1)
+1. **Alocação por frame em `QuadSurface::draw()`:** Quando `_perspectiveWarping` está ativo, copia `ofMesh m = mesh;` todo frame e chama `glMultMatrixf(_matrix)` (fixed-function legado). **Solução:** pré-calcular matriz de homografia 4×4 e VBO estático somente quando vértices mudam (`dirty` flag) e aplicar via `uniform mat4 uHomography` no vertex shader GLES 2.0.
+2. **Vazamento de decodificadores em `OMXPlayerCache::unload()`:** Apenas chama `setPaused(true)` sem liberar o player nem a memória GPU/CMA ao trocar de vídeo. **Solução:** contagem de referências real (`shared_ptr` / refcount) com destruição e liberação imediata de buffers DMA-BUF/V4L2 quando nenhuma superfície usa o vídeo.
+3. **Peso de GUI/edição local:** ~48% do código em `src/` (`Commands/` com 79 arquivos, `Gui/`, `UserInterface/`, `Application/Modes/`, `Info/`) existe apenas para edição local com mouse/teclado. **Solução:** remover completamente do player headless; toda edição passa a ser feita pelo app Flutter via WebSocket (Fase 2/3).
+4. **Vazamento de memória em `SettingsLoader::load()`:** Aloca `new ofxXmlSettings()` e retorna `false` sem `delete` quando o arquivo não existe. **Solução:** RAII (`std::unique_ptr` / objetos em stack) em todo o projeto.
+5. **Envio de geometria sem VBO:** `mesh.draw()` reenvia vértices da CPU para a GPU a cada frame. **Solução:** VBOs `GL_STATIC_DRAW` atualizados apenas sob demanda (evento de edição).
+
+### 7. Limite de hardware conhecido no Raspberry Pi 3 B+ (Registro antecipado)
+- O Raspberry Pi 3 B+ possui 1 GB de RAM compartilhada entre CPU e GPU (CMA) e 1 bloco decodificador H.264 hardware (VideoCore IV, largura de banda de memória LPDDR2 limitada a ~900 MHz).
+- **Expectativa realista:**
+  - **1 vídeo 720p30 mapeado em 2 a 8 superfícies** (mesma textura compartilhada por referência): totalmente viável, fluido a 30 fps estáveis, CPU < 30–40%.
+  - **1 vídeo 1080p30 em 1 a 4 superfícies**: viável com bitrate ≤ 8–10 Mbps (H.264 Main/High, sem B-frames excessivos) e zero-copy DMA-BUF.
+  - **Múltiplos vídeos 1080p simultâneos (2+ streams independentes):** **inviável no VideoCore IV** (excede a capacidade do bloco H.264 ~1080p30/40 agregado e banda de memória). Alternativa: usar vídeos 720p30 (ou 540p30) para streams simultâneos (máx. 2 streams 720p30 simultâneos) ou compartilhar o mesmo vídeo recortando regiões UV (`crop`/texCoords) por superfície — recurso que será suportado nativamente no editor Flutter!

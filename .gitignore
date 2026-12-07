@@ -1,0 +1,38 @@
+# Builds C/C++ e CMake
+build/
+**/build/
+*.o
+*.obj
+*.a
+*.so
+*.exe
+*.out
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# Flutter / Dart
+app-flutter/.dart_tool/
+app-flutter/.packages
+app-flutter/build/
+app-flutter/.flutter-plugins
+app-flutter/.flutter-plugins-dependencies
+app-flutter/android/.gradle/
+app-flutter/android/local.properties
+app-flutter/ios/Pods/
+
+# Arquivos de mídia pesados locais / temporários
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.h264
+*.tmp
+*.part
+
+# IDE / Sistema Operacional
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
